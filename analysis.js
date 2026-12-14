@@ -108,7 +108,13 @@
   // ---------- preparation ----------
   function prepare(frames, aspect) {
     aspect = aspect || 16 / 9;
-    const valid = frames.filter((f) => f && f.w && f.lm);
+    const detected = frames.filter((f) => f && f.w && f.lm);
+    // Repeated video timestamps must not change the smoothing window or velocity.
+    const valid = [];
+    for (const f of detected) {
+      if (Number.isFinite(f.t) && (!valid.length || f.t > valid[valid.length - 1].t)) valid.push(f);
+    }
+    if (detected.length >= 10 && valid.length < 10) return { ok: false, reason: "Not enough distinct frame times. Check the video timestamps." };
     const n = valid.length;
     if (n < 10) return { ok: false, reason: 'Not enough frames with a detected body (' + n + '). Make sure your whole body is in view.' };
     const t = valid.map((f) => f.t);
@@ -133,7 +139,7 @@
     const S = median(W.map((f) => len(sub(f[11], f[12]))));
     const T = median(W.map((f) => len(sub(mid(f[11], f[12]), mid(f[23], f[24])))));
     const T2 = median(P.map((f) => len(sub(mid(f[11], f[12]), mid(f[23], f[24])))));
-    const quality = { detected: n / frames.length, visibility: vs / vc, fps, duration: dur, warnings: [] };
+    const quality = { detected: detected.length / frames.length, visibility: vs / vc, fps, duration: dur, warnings: [] };
     if (quality.detected < 0.8) quality.warnings.push('Your body was only found in ' + Math.round(quality.detected * 100) + '% of frames. Keep your whole body in frame.');
     if (quality.visibility < 0.65) quality.warnings.push('Some joints were hard to see (often legs or the far arm). Film from further back with brighter light.');
     if (fps < 20) quality.warnings.push('Only ' + Math.round(fps) + ' frames per second were analysed. Fast swings get blurred into fewer points. Choose a slower analysis speed.');
@@ -232,6 +238,9 @@
       const iB = argmax(lat, i0, p);
       if (lat[iB] < 0.35) { skipped++; markers.push({ t: t[p], label: 'other', kind: 'skip' }); continue; }
       const iF = argmax(hWr, p, i1);
+      // A fast outward recovery can reuse the preceding hit's backswing.
+      // Ignore it when the wrist is already descending and returning to the playing side.
+      if (items.length && t[iB] <= items[items.length - 1].t && iF === p && lat[p] > lat[p - 1]) continue;
       const iLow = argmin(hWr, idxAt(t, t[iB] - 0.2), p);
       let knee = Infinity;
       for (let i = iB; i <= p; i++) knee = Math.min(knee, kneeAngle(W[i]));
