@@ -320,7 +320,7 @@ video.addEventListener('seeked', reviewTick);
 
 // ---------- loading a video ----------
 function showVideo() { $('drop').classList.add('hide'); video.classList.remove('hide'); }
-async function loadBlob(blob, isRecording) {
+async function loadBlob(blob, isRecording, converted) {
   stopCamera();
   frames = []; result = null; $('results').style.display = 'none'; $('timeline').classList.add('hide');
   video.srcObject = null;
@@ -337,9 +337,10 @@ async function loadBlob(blob, isRecording) {
     video.load();
   });
   if (!loaded) {
-    const name = blob.name ? '"' + blob.name + '"' : 'This video';
-    setStatus(name + ' can’t be played by this browser. It’s probably HEVC/H.265, which iPhones and many Android phones use, or a .MOV/.MKV file. Fix: convert it to MP4 (H.264), e.g. with HandBrake or an online converter; or on iPhone set Settings → Camera → Formats → "Most Compatible"; or open this page in Microsoft Edge with the free HEVC extension installed.');
     video.classList.add('hide'); $('drop').classList.remove('hide'); $('reBtn').classList.add('hide');
+    video.removeAttribute('src'); video.load();
+    if (!converted && !isRecording) return convertAndLoad(blob);
+    setStatus('This video can’t be played even after conversion. Try exporting it from your phone as MP4.');
     return;
   }
   if (!Number.isFinite(video.duration)) { // MediaRecorder webm has no duration until we seek to the end
@@ -351,6 +352,47 @@ async function loadBlob(blob, isRecording) {
   fitOverlay();
   $('reBtn').classList.remove('hide');
   await track();
+}
+// iPhone HEVC/.MOV clips: convert to H.264 with the local helper (server.js + ffmpeg)
+async function converterAvailable() {
+  if (!location.protocol.startsWith('http')) return false;
+  try {
+    const r = await fetch('/api/health', { signal: AbortSignal.timeout(3000) });
+    return r.ok && (await r.json()).ffmpeg === true;
+  } catch { return false; }
+}
+async function convertAndLoad(file) {
+  const name = file.name ? '"' + file.name + '"' : 'This video';
+  if (!(await converterAvailable())) {
+    setStatus(name + ' uses a format this browser can’t play (iPhones record HEVC/H.265). To convert it automatically, close this page and double-click "Start Form Coach.cmd" in the app folder, then upload the clip again. Or, on your iPhone, set Settings → Camera → Formats → "Most Compatible" for new clips.');
+    return;
+  }
+  busy = true; setButtons(); $('cancelBtn').classList.add('hide');
+  try {
+    const mp4 = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/convert');
+      xhr.responseType = 'blob';
+      xhr.upload.onprogress = (e) => e.lengthComputable && setStatus('Converting iPhone video: sending it to the converter…', (e.loaded / e.total) * 0.3);
+      xhr.upload.onload = () => setStatus('Converting iPhone video to a format the browser can play… (usually a few seconds per 10 s of video)', 0.3);
+      xhr.onload = async () => {
+        if (xhr.status === 200) return resolve(xhr.response);
+        let msg = 'HTTP ' + xhr.status;
+        try { msg = JSON.parse(await xhr.response.text()).error || msg; } catch {}
+        reject(new Error(msg));
+      };
+      xhr.onerror = () => reject(new Error('the converter stopped responding. Is the Form Coach window still open?'));
+      xhr.send(file);
+    });
+    setStatus('Converted.', 1);
+    busy = false; setButtons();
+    const out = new File([mp4], (file.name || 'video').replace(/\.[^.]+$/, '') + '.mp4', { type: 'video/mp4' });
+    await loadBlob(out, false, true);
+  } catch (e) {
+    busy = false; setButtons();
+    console.error(e);
+    setStatus('Couldn’t convert ' + name + ': ' + e.message);
+  }
 }
 $('file').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) loadBlob(f); e.target.value = ''; });
 const stage = $('stage');
