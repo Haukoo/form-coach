@@ -59,20 +59,21 @@
   .warnbox div + div { margin-top: 4px; }
   .focus { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 18px; }
   .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 14px; border-left: 4px solid var(--warn); }
-  .card.bad { border-left-color: var(--bad); }
+  .card.bad { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 7%, var(--panel2)); }
+  .card { background: color-mix(in srgb, var(--warn) 5%, var(--panel2)); }
   .card .n { font-size: 12px; color: var(--muted); }
   .card h4 { margin: 3px 0 6px; font-size: 15px; }
   .card p { margin: 0 0 8px; color: #c9d2dd; }
-  .card .drill { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
+  .card .drill { font-size: 13px; color: #c9d2dd; border-top: 1px solid var(--line); padding-top: 8px; }
   .card .drill b { color: var(--accent2); font-weight: 600; }
   .metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin-top: 18px; }
   .metric { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-  .metric .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .metric .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
   .metric .lbl { color: var(--muted); font-size: 12.5px; }
   .metric .val { font-size: 22px; font-weight: 650; margin: 4px 0 2px; }
   .metric .val small { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 3px; }
   .metric .tgt { font-size: 12px; color: var(--muted); }
-  .metric .note { font-size: 11.5px; color: #6f7a89; margin-top: 4px; }
+  .metric .note { font-size: 12px; color: var(--muted); margin-top: 4px; }
   .pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; text-transform: uppercase; letter-spacing: .04em; }
   .pill.good { background: color-mix(in srgb, var(--good) 18%, transparent); color: var(--good); }
   .pill.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
@@ -80,7 +81,7 @@
   .pill.na { background: var(--line); color: var(--muted); }
   table { width: 100%; border-collapse: collapse; margin-top: 18px; font-size: 13px; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; white-space: normal; line-height: 1.25; vertical-align: bottom; }
   tbody tr { cursor: pointer; }
   tbody tr:hover { background: var(--panel2); }
   .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
@@ -449,6 +450,7 @@ function runAnalysis() {
   renderResults(result);
   setStatus(result.ok ? 'Done. Press play to review the clip with your skeleton drawn over it, or click the timeline.' : 'Analysis finished, but with problems (see below).');
 }
+const SHORT = { elbow: 'Elbow °', knee: 'Knee °', shoulderTurn: 'Shoulder turn °', hipTurn: 'Hip turn °', lowHigh: 'Swing path', finish: 'Follow-through', across: 'Finish across', speed: 'Speed m/s', toss: 'Toss cm', still: 'Still palm s', vertical: 'Vertical %', timing: 'After apex s', freeArm: 'Free hand cm' };
 const fmt = (v, d) => (Number.isFinite(v) ? v.toFixed(d) : '–');
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -476,7 +478,7 @@ function renderResults(r) {
   $('metrics').innerHTML = (r.metrics || []).map((m) => `
     <div class="metric">
       <div class="top"><span class="lbl">${esc(m.label)}</span><span class="pill ${m.status}">${m.status === 'na' ? 'n/a' : m.info ? 'info' : m.status}</span></div>
-      <div class="val">${fmt(m.value, m.digits)}<small>${esc(m.unit)}</small></div>
+      <div class="val">${fmt(m.value, m.digits)}${m.unit === '°' ? '°' : `<small>${esc(m.unit)}</small>`}</div>
       <div class="tgt">Target: ${esc(m.target)}</div>
       ${m.note ? `<div class="note">${esc(m.note)}</div>` : ''}
     </div>`).join('');
@@ -485,7 +487,7 @@ function renderResults(r) {
   $('itemsWrap').classList.toggle('hide', !items.length);
   if (items.length) {
     const ids = Object.keys(r.defs).filter((id) => items.some((it) => id in it.values));
-    $('items').innerHTML = `<thead><tr><th>#</th><th>Time</th>${ids.map((id) => `<th>${esc(r.defs[id].label)}</th>`).join('')}<th></th></tr></thead><tbody>` +
+    $('items').innerHTML = `<thead><tr><th>#</th><th>Time</th>${ids.map((id) => `<th title="${esc(r.defs[id].label)}">${esc(SHORT[id] || r.defs[id].label)}</th>`).join('')}<th></th></tr></thead><tbody>` +
       items.map((it, k) => `<tr data-k="${k}"><td>${it.num}</td><td>${fmt(it.t, 1)} s</td>${ids.map((id) => `<td><span class="dot ${it.statuses[id] || 'na'}"></span>${fmt(it.values[id], r.defs[id].digits)}</td>`).join('')}<td><button class="btn" data-slow="${k}" style="padding:3px 9px;font-size:12px">▶ slow-mo</button></td></tr>`).join('') + '</tbody>';
   }
   $('timeline').classList.remove('hide');
@@ -513,7 +515,7 @@ function drawTimeline() {
   tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   tctx.clearRect(0, 0, Wc, Hc);
   const { t, y, label, unit, thr, band } = result.series;
-  const padL = 44, padR = 12, padT = 22, padB = 20;
+  const padL = 44, padR = 12, padT = 30, padB = 20;
   const t0 = 0, t1 = Math.max(video.duration || 0, t[t.length - 1] || 1);
   const finite = y.filter(Number.isFinite);
   let lo = Math.min(...finite, thr ?? Infinity, band ? band[0] : Infinity), hi = Math.max(...finite, thr ?? -Infinity, band ? band[1] : -Infinity);
@@ -521,21 +523,21 @@ function drawTimeline() {
   const X = (v) => padL + ((v - t0) / (t1 - t0 || 1)) * (Wc - padL - padR);
   const Y = (v) => padT + (1 - (v - lo) / (hi - lo || 1)) * (Hc - padT - padB);
   tctx.font = '11px system-ui'; tctx.fillStyle = '#8d98a7';
-  tctx.fillText(`${label} (${unit})`, padL, 13);
+  tctx.fillText(`${label} (${unit})`, padL, 12);
   tctx.fillText(fmt(hi, 1), 4, Y(hi) + 4); tctx.fillText(fmt(lo, 1), 4, Y(lo) + 4);
   if (band) { tctx.fillStyle = 'rgba(62,207,142,.10)'; tctx.fillRect(padL, Y(band[1]), Wc - padL - padR, Y(band[0]) - Y(band[1])); }
-  if (thr != null) { tctx.strokeStyle = 'rgba(245,184,61,.6)'; tctx.setLineDash([4, 4]); tctx.beginPath(); tctx.moveTo(padL, Y(thr)); tctx.lineTo(Wc - padR, Y(thr)); tctx.stroke(); tctx.setLineDash([]); }
+  if (thr != null) { tctx.strokeStyle = 'rgba(245,184,61,.6)'; tctx.setLineDash([4, 4]); tctx.beginPath(); tctx.moveTo(padL, Y(thr)); tctx.lineTo(Wc - padR, Y(thr)); tctx.stroke(); tctx.setLineDash([]); tctx.fillStyle = 'rgba(245,184,61,.9)'; tctx.fillText(state.mode === 'serve' ? 'toss threshold' : 'swing threshold', padL + 6, Y(thr) - 4); }
   tctx.strokeStyle = '#4da3ff'; tctx.lineWidth = 1.5; tctx.beginPath();
   t.forEach((tv, i) => (i ? tctx.lineTo(X(tv), Y(y[i])) : tctx.moveTo(X(tv), Y(y[i]))));
   tctx.stroke();
   for (const m of result.markers || []) {
     const c = m.kind === 'hit' ? '#ff6a3d' : m.kind === 'toss' ? '#4da3ff' : m.kind === 'move' ? '#3ecf8e' : '#8d98a7';
     tctx.strokeStyle = c; tctx.fillStyle = c; tctx.beginPath(); tctx.moveTo(X(m.t), padT); tctx.lineTo(X(m.t), Hc - padB); tctx.stroke();
-    if (m.kind !== 'move') tctx.fillText(m.label, X(m.t) + 3, padT + 10);
+    if (m.kind !== 'move') tctx.fillText(m.label, X(m.t) + 4, padT - 6);
   }
   const ph = X(video.currentTime || 0);
   tctx.strokeStyle = '#fff'; tctx.lineWidth = 2; tctx.beginPath(); tctx.moveTo(ph, padT - 4); tctx.lineTo(ph, Hc - padB + 4); tctx.stroke();
-  tctx.fillStyle = '#8d98a7'; tctx.fillText('0 s', padL, Hc - 5); tctx.fillText(fmt(t1, 1) + ' s', Wc - padR - 34, Hc - 5);
+  tctx.fillStyle = '#8d98a7'; tctx.fillText('0 s', padL + 6, Hc - 5); tctx.fillText(fmt(t1, 1) + ' s', Wc - padR - 34, Hc - 5);
   tl._map = { padL, padR, t0, t1, Wc };
 }
 tl.addEventListener('click', (e) => {

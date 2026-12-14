@@ -203,8 +203,8 @@
   function forehandDefs(style) {
     const topspin = style !== 'drive';
     return {
-      elbow: { label: 'Elbow angle at contact', unit: '°', digits: 0, target: '95–135°', good: [95, 135], warn: [80, 155], priority: 2, tip: (v) => (v > 135 ? TIPS.elbowStraight : TIPS.elbowCramped) },
-      knee: { label: 'Knee bend (lowest, backswing)', unit: '°', digits: 0, target: '120–155°', good: [120, 155], warn: [105, 165], priority: 3, tip: (v) => (v > 155 ? TIPS.kneesUpright : TIPS.kneesDeep) },
+      elbow: { label: 'Elbow angle at contact', unit: '°', digits: 0, target: '95–135°', good: [95, 135], warn: [80, 155], priority: 2, note: '180° = fully straight arm', tip: (v) => (v > 135 ? TIPS.elbowStraight : TIPS.elbowCramped) },
+      knee: { label: 'Knee bend (lowest, backswing)', unit: '°', digits: 0, target: '120–155°', good: [120, 155], warn: [105, 165], priority: 3, note: '180° = straight leg. Higher means standing taller.', tip: (v) => (v > 155 ? TIPS.kneesUpright : TIPS.kneesDeep) },
       shoulderTurn: { label: 'Shoulder rotation', unit: '°', digits: 0, target: '≥ 45°', good: [45, 400], warn: [25, 45], priority: 1, tip: () => TIPS.shoulderTurn, note: 'Approximate, because depth is estimated from a single camera' },
       hipTurn: { label: 'Hip rotation', unit: '°', digits: 0, target: '≥ 20°', good: [20, 400], warn: [10, 20], priority: 4, tip: () => TIPS.hipTurn, note: 'Approximate, because depth is estimated from a single camera' },
       lowHigh: topspin
@@ -269,7 +269,7 @@
       const cv = std(items.map((i) => i.values.speed)) / median(items.map((i) => i.values.speed));
       const es = std(items.map((i) => i.values.elbow));
       const c = Math.max(cv * 100, es);
-      metrics.push(pack('consistency', { label: 'Stroke-to-stroke variation', unit: '', digits: 0, target: '≤ 15', good: [0, 15], warn: [15, 25], tip: () => TIPS.inconsistent, note: 'The larger of: % variation in speed, or degrees of spread in elbow angle' }, c, { priority: 5 }));
+      metrics.push(pack('consistency', { label: 'Stroke-to-stroke variation', unit: 'pts', digits: 0, target: '≤ 15', good: [0, 15], warn: [15, 25], tip: () => TIPS.inconsistent, note: 'The larger of: % variation in speed, or degrees of spread in elbow angle' }, c, { priority: 5 }));
     }
     return finish('forehand', metrics, items, { countLabel: items.length + ' forehand' + (items.length > 1 ? 's' : '') + (skipped ? ' (' + skipped + ' other swing' + (skipped > 1 ? 's' : '') + ' skipped)' : ''), series: { t, y: spd, label: 'Playing-wrist speed', unit: 'm/s', thr }, markers });
   }
