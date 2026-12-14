@@ -25,3 +25,7 @@ You can change the mode or playing hand after tracking. The app re-analyses the 
 
 ## Limits
 The ball and bat aren't tracked, so "contact" means the moment the wrist is moving fastest. Rotation and depth come from a single camera and are approximate. The toss height is estimated from how fast the hand rises, and reads about 1–2 cm low.
+
+## On iPhone
+The app is published as a private claude.ai page: https://claude.ai/artifact/8d1CjnNxgBmvEWrVciCPny. Open it in Safari or the Claude app while signed in. Tap **Upload or record video**, then choose a clip from your library or record a new one. Safari plays iPhone HEVC natively, so the clip needs no conversion. The webcam button is hidden there because the hosted page can't use the camera.
+To republish after changes: run `npm run vendor` once, then publish `index.html`, `analysis.js`, `vendor/vision_bundle.js`, `vendor/wasm/*` and `vendor/models/*.b64.txt`.

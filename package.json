@@ -3,7 +3,8 @@
   "private": true,
   "scripts": {
     "test": "node --test tests/",
-    "start": "node server.js"
+    "start": "node server.js",
+    "vendor": "node scripts/fetch-vendor.cjs"
   },
   "allowScripts": {
     "ffmpeg-static": true
