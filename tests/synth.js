@@ -44,7 +44,9 @@ function body({ knee = 140, width = 1.7, lean = 20 }, shoulders, hips, steps) {
   return w;
 }
 
-function sequence({ fps = 30, seed = 42, noise = .001, aspect = 16 / 9, hand }, duration, pose) {
+function sequence({ fps = 30, seed = 42, noise = .001, aspect = 16 / 9, hand,
+  viewAngle = 0, dropouts = [] }, duration, pose) {
+  const cos = Math.cos(viewAngle * rad), sin = Math.sin(viewAngle * rad);
   const jitter = () => noise * (2 * ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32) - 1);
   return Array.from({ length: Math.round(duration * fps) }, (_, i) => {
     const t = i / fps;
@@ -52,10 +54,22 @@ function sequence({ fps = 30, seed = 42, noise = .001, aspect = 16 / 9, hand }, 
     const w = joints.map((_, j) => {
       const left = hand === 'left';
       const p = joints[left && j >= 11 ? (j % 2 ? j + 1 : j - 1) : j];
-      return point((left ? -p.x : p.x) + jitter(), p.y + jitter(), p.z + jitter());
+      const x = left ? -p.x : p.x;
+      return point(x * cos - p.z * sin + jitter(), p.y + jitter(), p.z * cos + x * sin + jitter());
     });
-    const lm = w.map(p => ({ x: .5 + (p.x + shift) / (2.2 * aspect), y: .47 + p.y / 2.2,
+    const lm = w.map(p => ({ x: .5 + (p.x + (hand === 'left' ? -shift : shift) * cos) / (2.2 * aspect), y: .47 + p.y / 2.2,
       z: p.z / (2.2 * aspect), visibility: .99 }));
+    for (const { joints, start = 0, end = Infinity, visibility = .1 } of dropouts) {
+      if (t < start || t >= end) continue;
+      for (const j of joints) {
+        lm[j].visibility = visibility;
+        if (visibility < .5) {
+          // Deliberately corrupt locations so tests catch accidental use.
+          w[j].y += 5;
+          lm[j].x -= 3;
+        }
+      }
+    }
     return { t, w, lm };
   });
 }
@@ -63,18 +77,24 @@ function sequence({ fps = 30, seed = 42, noise = .001, aspect = 16 / 9, hand }, 
 const planted = [[0, 0], [0, 0]];
 function forehands(options = {}) {
   const { count = 4, elbow = 115, shoulderTurn = 65, hipTurn = 32,
-    rise = .51, finish = .14 } = options; // finish relative to shoulder
-  return sequence(options, count * 1.5, t => {
-    const phase = t % 1.5;
-    const swing = start => ease((phase - start) / .36) - ease((phase - .83) / .65);
-    const u = swing(.4);
-    const joints = body(options, shoulderTurn * (swing(.38) - .5), hipTurn * (swing(.34) - .5), planted);
+    rise = .51, finish = .14, hipOffset = -.1, shoulderOffset = -.05, armOffset = 0,
+    recovery = .35, transfer = .09, backswing = .32, extension = 0, freeArmLow = false } = options;
+  const period = Math.max(1.5, 1 + recovery);
+  return sequence(options, count * period, t => {
+    const phase = t % period;
+    const reset = ease((phase - .82) / recovery);
+    const swing = offset => ease((phase - .4 - offset) / .36) - reset;
+    const u = swing(armOffset) + backswing * (1 - ease((phase - .06) / .28) + reset);
+    // Face the table at rest, coil during preparation, then unwind.
+    const coil = .5 * (ease((phase - .05) / .23) - reset);
+    const joints = body(options, shoulderTurn * (swing(shoulderOffset) - coil), hipTurn * (swing(hipOffset) - coil), planted);
     const y = rise * (1 - u) - finish;
     // Extend the arm during a low backswing if the contact bend cannot reach it.
-    const radius = Math.sqrt(Math.max(.08 ** 2, reach(elbow) ** 2 - y * y));
+    const radius = Math.sqrt(Math.max(.08 ** 2, reach(elbow + extension * (u - .5)) ** 2 - y * y));
     const azimuth = (12 + 124 * u) * rad;
     arm(joints, 1, add(joints[12], -radius * Math.cos(azimuth), y, -radius * Math.sin(azimuth)));
-    return { joints };
+    if (freeArmLow) arm(joints, 0, add(joints[11], 0, .55, -.1));
+    return { joints, shift: transfer * swing(hipOffset) };
   });
 }
 
@@ -96,7 +116,8 @@ function stance(options = {}) {
 // Integral of a linear velocity ramp. Release at centre of peak-speed interval.
 const ramp = (t, length) => t <= 0 ? 0 : t < length ? t * t / (2 * length) : t - length / 2;
 function serves(options = {}) {
-  const { count = 3, velocity = 2.55, pause = .65, strike = .16, freeArmUp = false } = options;
+  const { count = 3, velocity = 2.55, pause = .65, strike = .16, freeArmUp = false,
+    backswing = 0, recovery = .58 } = options;
   const period = 2 + pause;
   return sequence(options, count * period, t => {
     const joints = body(options, 0, 0, planted);
@@ -109,7 +130,9 @@ function serves(options = {}) {
       + (freeArmUp ? .19 * drop - (.19 + .19 * velocity) * reset : 0);
     arm(joints, 0, point(.12 + drift, -.03 - height, -.48));
     const contact = velocity / 9.81 + strike;
-    const hit = ease((u - contact + .11) / .22) - ease((u - contact - .2) / .58);
+    const returned = ease((u - contact - .2) / recovery);
+    const hit = ease((u - contact + .11) / .22) - returned +
+      backswing * (1 - ease((u - contact + .4) / .24) + returned);
     arm(joints, 1, add(joints[12], -.22 + .53 * hit, .21 - .1 * hit, -.22 - .21 * hit));
     return { joints };
   });
