@@ -89,7 +89,9 @@ function setStep(n) {
 }
 function setButtons() {
   $('cancelBtn').hidden = !busy;
-  for (const id of ['file', 'camBtn', 'reBtn', 'recBtn', 'refFile']) $(id).disabled = busy;
+  for (const id of ['file', 'camBtn', 'reBtn', 'recBtn', 'refFile', 'model', 'rate', 'refHand', 'useSaved']) $(id).disabled = busy;
+  document.querySelectorAll('.seg button').forEach((b) => (b.disabled = busy));
+  document.body.classList.toggle('busy', busy);
 }
 window.addEventListener('unhandledrejection', (e) => { console.error(e.reason); setStatus('Something went wrong: ' + ((e.reason && e.reason.message) || e.reason) + '. Try reloading the page.'); busy = false; setButtons(); });
 
@@ -99,7 +101,7 @@ if (isPhone) { $('uploadLabel').textContent = 'Upload or record video'; $('model
 
 function seg(id, key, onChange) {
   $(id).addEventListener('click', (e) => {
-    const b = e.target.closest('button'); if (!b) return;
+    const b = e.target.closest('button'); if (!b || busy) return;
     [...$(id).children].forEach((c) => c.classList.toggle('on', c === b));
     state[key] = b.dataset.v; onChange();
   });
@@ -119,12 +121,17 @@ document.querySelector('.tabs').addEventListener('click', (e) => {
   showTab(b.dataset.tab);
 });
 function showTab(name) {
-  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('.tabs button').forEach((b) => { b.classList.toggle('on', b.dataset.tab === name); b.setAttribute('aria-selected', b.dataset.tab === name); });
   document.querySelectorAll('.tab').forEach((t) => (t.hidden = t.id !== 'tab-' + name));
   if (name === 'history') renderHistory();
   if (name === 'compare') renderCompareControls();
 }
 $('printBtn').addEventListener('click', () => window.print());
+for (const id of ['file', 'refFile']) {
+  const lab = $(id).closest('label');
+  lab.tabIndex = 0; lab.setAttribute('role', 'button');
+  lab.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && !busy) { e.preventDefault(); $(id).click(); } });
+}
 
 // ---------- drawing ----------
 function fitOverlay() {
@@ -190,7 +197,7 @@ function once(el, ev, ms = 15000) {
   });
 }
 async function openInVideo(v, blob) {
-  if (v.src) URL.revokeObjectURL(v.src);
+  releaseVideo(v);
   v.srcObject = null;
   v.src = URL.createObjectURL(blob);
   const ok = await new Promise((resolve) => {
@@ -201,114 +208,169 @@ async function openInVideo(v, blob) {
     v.addEventListener('loadeddata', onOk); v.addEventListener('error', onErr);
     v.load();
   });
-  if (ok && !Number.isFinite(v.duration)) { // MediaRecorder webm: duration unknown until we seek to the end
+  if (!ok) { releaseVideo(v); return false; }
+  if (!Number.isFinite(v.duration)) { // MediaRecorder webm: duration unknown until we seek to the end
     v.currentTime = 1e9; await once(v, 'durationchange', 5000);
     v.currentTime = 0; await once(v, 'seeked', 5000);
   }
-  return ok;
+  return true;
+}
+function releaseVideo(v) {
+  const src = v.getAttribute('src');
+  if (src && src.startsWith('blob:')) URL.revokeObjectURL(src);
+  if (src) { v.removeAttribute('src'); v.load(); }
 }
 function showVideo(on) { $('drop').hidden = on; video.hidden = !on; }
+
+// One operation at a time (load, track, snapshots, reference). Settings are locked meanwhile.
+let opId = 0;
+async function locked(fn) {
+  if (busy) return false;
+  busy = true; cancelReq = false; const my = ++opId; setButtons();
+  try { await fn(my); return true; }
+  finally { busy = false; setButtons(); }
+}
+
 async function loadBlob(blob, isRecording, converted) {
   stopCamera();
-  frames = []; result = null; snapCache = new Map();
-  $('results').hidden = true; $('timeline').hidden = true; $('printBtn').hidden = true;
-  clipId = (blob.name || 'recording') + ':' + blob.size;
-  setStep(2); showVideo(true);
-  setStatus('Loading video…');
-  if (!(await openInVideo(video, blob))) {
-    showVideo(false); $('reBtn').hidden = true;
-    video.removeAttribute('src'); video.load();
-    if (!converted && !isRecording) return convertAndLoad(blob);
-    setStatus('This video can’t be played even after conversion. Try exporting it from your phone as MP4.');
-    return;
-  }
-  fitOverlay();
-  $('reBtn').hidden = false;
-  await trackMain();
+  let needsConvert = false;
+  await locked(async () => {
+    frames = []; result = null; snapCache = new Map();
+    $('results').hidden = true; $('timeline').hidden = true; $('printBtn').hidden = true;
+    clipId = (blob.name || 'recording') + ':' + blob.size;
+    setStep(2); showVideo(true);
+    setStatus('Loading video…');
+    if (!(await openInVideo(video, blob))) {
+      showVideo(false); $('reBtn').hidden = true;
+      if (!converted && !isRecording) { needsConvert = true; return; }
+      setStatus('This video can’t be played even after conversion. Try exporting it from your phone as MP4.');
+      return;
+    }
+    fitOverlay();
+    $('reBtn').hidden = false;
+    await trackMainLocked();
+  });
+  if (needsConvert) await convertAndLoad(blob);
+  else if (frames.length && !cancelReq) await runAnalysis();
 }
-$('file').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) loadBlob(f); e.target.value = ''; });
+$('file').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f && !busy) loadBlob(f); });
 const stage = $('stage');
 stage.addEventListener('dragover', (e) => { e.preventDefault(); stage.classList.add('dragging'); });
 stage.addEventListener('dragleave', () => stage.classList.remove('dragging'));
 stage.addEventListener('drop', (e) => { e.preventDefault(); stage.classList.remove('dragging'); const f = e.dataTransfer.files[0]; if (f && !busy) loadBlob(f); });
-$('reBtn').addEventListener('click', () => { if (!busy && video.src) { snapCache = new Map(); trackMain(); } });
+$('reBtn').addEventListener('click', async () => {
+  if (busy || !video.src) return;
+  snapCache = new Map();
+  await locked(() => trackMainLocked());
+  if (frames.length && !cancelReq) await runAnalysis();
+});
 $('model').addEventListener('change', () => { if (frames.length) setStatus('Model changed. Press "Re-track video" to run it with the new model.'); });
 $('cancelBtn').addEventListener('click', () => { cancelReq = true; });
 
 // unplayable files (e.g. HEVC on Windows Chrome): convert with the local helper when it is running
 async function converterAvailable() {
   if (!isLocalHost) return false;
-  try { const r = await fetch('/api/health', AbortSignal.timeout ? { signal: AbortSignal.timeout(3000) } : {}); return r.ok && (await r.json()).ffmpeg === true; }
-  catch { return false; }
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 3000);
+    const r = await fetch('/api/health', { signal: ctl.signal }); clearTimeout(t);
+    return r.ok && (await r.json()).ffmpeg === true;
+  } catch { return false; }
 }
 async function convertAndLoad(file) {
   const name = file.name ? '"' + file.name + '"' : 'This video';
   if (!(await converterAvailable())) {
-    setStatus(isLocalHost || location.protocol === 'file:'
+    setStatus(isLocalHost
       ? name + ' uses a format this browser can’t play (iPhones record HEVC). Start the app with "Start Form Coach.cmd" to convert it automatically, or set iPhone Settings → Camera → Formats → "Most Compatible".'
-      : name + ' uses a format this browser can’t play (often iPhone HEVC on Windows). Open this page on your iPhone/Mac in Safari, use Microsoft Edge, or export the clip as MP4 (H.264). On iPhone: Settings → Camera → Formats → "Most Compatible".');
+      : name + ' uses a format this browser can’t play (often iPhone HEVC on Windows). Open this page on your iPhone or Mac in Safari, use Microsoft Edge, or export the clip as MP4 (H.264). On iPhone: Settings → Camera → Formats → "Most Compatible".');
     return;
   }
-  busy = true; setButtons(); $('cancelBtn').hidden = true;
-  try {
-    const mp4 = await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/convert'); xhr.responseType = 'blob';
-      xhr.upload.onprogress = (e) => e.lengthComputable && setStatus('Converting video: sending to the converter…', (e.loaded / e.total) * 0.3);
-      xhr.upload.onload = () => setStatus('Converting video to a format the browser can play…', 0.3);
-      xhr.onload = async () => {
-        if (xhr.status === 200) return resolve(xhr.response);
-        let msg = 'HTTP ' + xhr.status; try { msg = JSON.parse(await xhr.response.text()).error || msg; } catch {}
-        reject(new Error(msg));
-      };
-      xhr.onerror = () => reject(new Error('the converter stopped responding. Is the Form Coach window still open?'));
-      xhr.send(file);
-    });
-    busy = false; setButtons();
-    await loadBlob(new File([mp4], (file.name || 'video').replace(/\.[^.]+$/, '') + '.mp4', { type: 'video/mp4' }), false, true);
-  } catch (e) { busy = false; setButtons(); setStatus('Couldn’t convert ' + name + ': ' + e.message); }
+  let mp4 = null;
+  await locked(async () => {
+    $('cancelBtn').hidden = true;
+    try {
+      mp4 = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/convert'); xhr.responseType = 'blob';
+        xhr.upload.onprogress = (e) => e.lengthComputable && setStatus('Converting video: sending to the converter…', (e.loaded / e.total) * 0.3);
+        xhr.upload.onload = () => setStatus('Converting video to a format the browser can play…', 0.3);
+        xhr.onload = async () => {
+          if (xhr.status === 200) return resolve(xhr.response);
+          let msg = 'HTTP ' + xhr.status; try { msg = JSON.parse(await xhr.response.text()).error || msg; } catch {}
+          reject(new Error(msg));
+        };
+        xhr.onerror = () => reject(new Error('the converter stopped responding. Is the Form Coach window still open?'));
+        xhr.send(file);
+      });
+    } catch (e) { setStatus('Couldn’t convert ' + name + ': ' + e.message); }
+  });
+  if (mp4) await loadBlob(new File([mp4], (file.name || 'video').replace(/\.[^.]+$/, '') + '.mp4', { type: 'video/mp4' }), false, true);
 }
 
 // ---------- tracking ----------
+// Frame-accurate: step through the clip by seeking, so every frame is analysed however slow the device is.
+async function probeFps(v) {
+  if (!v.requestVideoFrameCallback) return 30;
+  const samples = [];
+  await new Promise((resolve) => {
+    let first = null, done = false;
+    const end = () => { if (!done) { done = true; v.pause(); resolve(); } };
+    const cb = (now, m) => {
+      if (done) return;
+      if (first) samples.push((m.presentedFrames - first.presentedFrames) / Math.max(1e-6, m.mediaTime - first.mediaTime));
+      else first = m;
+      if (samples.length >= 8) return end();
+      v.requestVideoFrameCallback(cb);
+    };
+    v.requestVideoFrameCallback(cb);
+    v.playbackRate = 1;
+    v.play().catch(end);
+    setTimeout(end, 1500);
+  });
+  const fps = samples.filter(Number.isFinite).sort((a, b) => a - b)[samples.length >> 1];
+  return Number.isFinite(fps) && fps > 10 ? Math.min(120, Math.round(fps)) : 30;
+}
+function frameReady(v) {
+  return new Promise((resolve) => {
+    let done = false; const fin = () => { if (!done) { done = true; resolve(); } };
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(fin);
+    setTimeout(fin, 120);
+  });
+}
 async function trackVideo(v, { draw, label }) {
   const lmk = await getLandmarker();
-  const out = [];
   v.pause(); v.muted = true; v.controls = false;
-  if (v.currentTime !== 0) { v.currentTime = 0; await once(v, 'seeked', 5000); }
-  v.playbackRate = parseFloat($('rate').value);
-  const dur = v.duration;
-  setStatus(label + '…', 0);
-  await new Promise((resolve) => {
-    let done = false, lastT = -1;
-    const finish = () => { if (!done) { done = true; v.pause(); resolve(); } };
-    const onFrame = (now, meta) => {
-      if (done) return;
-      if (meta.mediaTime > lastT) {
-        lastT = meta.mediaTime;
-        const r = lmk.detectForVideo(v, nextTs());
-        const lm = plain(r.landmarks[0]), w = plain(r.worldLandmarks[0]);
-        out.push({ t: meta.mediaTime, lm, w });
-        if (draw) drawPose(lm);
-        setStatus(`${label}… ${out.filter((f) => f.lm).length} poses found`, Number.isFinite(dur) ? meta.mediaTime / dur : null);
-      }
-      if (v.ended || cancelReq) return finish();
-      v.requestVideoFrameCallback(onFrame);
-    };
-    v.addEventListener('ended', finish, { once: true });
-    v.requestVideoFrameCallback(onFrame);
-    v.play().catch((e) => { console.error(e); finish(); });
-  });
-  v.playbackRate = 1;
+  setStatus(label + ': checking frame rate…', 0);
+  const fps = await probeFps(v);
+  const every = Math.max(1, parseInt($('rate').value, 10) || 1);
+  const step = every / fps, dur = v.duration;
+  if (!Number.isFinite(dur) || dur <= 0) throw new Error('the video length is unknown');
+  const n = Math.max(1, Math.floor(dur / step));
+  const out = [];
+  const t0 = performance.now();
+  let stalls = 0;
+  for (let i = 0; i < n; i++) {
+    if (cancelReq) break;
+    const t = Math.min(dur - 0.001, (i + 0.5) * step);
+    v.currentTime = t;
+    if (!(await once(v, 'seeked', 5000))) { if (++stalls > 5) throw new Error('seeking in the video stalled'); continue; }
+    await frameReady(v);
+    let r;
+    try { r = lmk.detectForVideo(v, nextTs()); } catch (e) { throw new Error('pose detection failed (' + e.message + ')'); }
+    const lm = plain(r.landmarks[0]), w = plain(r.worldLandmarks[0]);
+    out.push({ t, lm, w });
+    if (draw) drawPose(lm);
+    if (i % 3 === 0 || i === n - 1) {
+      const el = (performance.now() - t0) / 1000, eta = (el / (i + 1)) * (n - i - 1);
+      setStatus(label + '… frame ' + (i + 1) + ' of ' + n + ' (' + fps + ' fps' + (every > 1 ? ', every ' + every + 'nd' : '') + ') · about ' + Math.ceil(eta) + ' s left', (i + 1) / n);
+    }
+  }
   return out;
 }
-async function trackMain() {
-  if (busy) return;
-  busy = true; cancelReq = false; setButtons();
+async function trackMainLocked() {
   try { frames = await trackVideo(video, { draw: true, label: 'Tracking your movement' }); }
-  catch (e) { console.error(e); setStatus('Could not run the pose model: ' + e.message + '. An internet connection is needed the first time.'); busy = false; setButtons(); return; }
-  busy = false; video.controls = true; setButtons();
-  if (cancelReq) { setStatus('Cancelled.'); frames = []; return; }
-  await runAnalysis();
+  catch (e) { console.error(e); frames = []; setStatus('Tracking failed: ' + e.message + '. (An internet connection is needed the first time.)'); }
+  finally { video.controls = true; }
+  if (cancelReq) { setStatus('Cancelled.'); frames = []; }
 }
 
 // ---------- webcam ----------
@@ -367,7 +429,7 @@ async function runAnalysis() {
   drawTimeline();
   if (result.ok) saveHistory(result);
   renderStrokes(result);
-  if (ref?.result) renderComparison();
+  if (ref?.result) renderComparison(); else $('compareOut').innerHTML = '';
   setStatus(result.ok ? 'Done. Press play to review with the skeleton drawn on, open the Strokes tab for key frames, or click the timeline.' : 'Analysis finished with problems (see below).');
   if (result.ok && result.items?.length) await captureSnapshots(result);
 }
@@ -414,7 +476,9 @@ function renderOverview(r) {
   $('focusWrap').hidden = !r.ok;
   $('focus').innerHTML = focus.length
     ? focus.map((f, i) => `<div class="card ${f.status}"><div class="n">#${i + 1} · ${esc(f.metric)}</div><h4>${esc(f.issue)}</h4><p>${esc(f.fix)}</p><div class="drill"><b>Drill:</b> ${esc(f.drill)}</div></div>`).join('')
-    : '<div class="card ok"><h4>Nothing major flagged</h4><p>Everything measured is inside the target range. Try a faster tempo or film from another angle to look for subtler issues.</p></div>';
+    : (r.metrics || []).some((m) => m.status === 'warn' || m.status === 'bad')
+      ? '<div class="card"><h4>No confident issues to fix</h4><p>Some measurements are outside their target but with low confidence, usually because of the camera angle or hidden joints. Check the measurements below, and film diagonally with your whole body visible to confirm.</p></div>'
+      : '<div class="card ok"><h4>Nothing major flagged</h4><p>Everything measured is inside the target range. Try a faster tempo or film from another angle to look for subtler issues.</p></div>';
 
   const ms = r.metrics || [];
   const used = new Set();
@@ -430,34 +494,59 @@ function renderOverview(r) {
 }
 
 // ---------- strokes: key-frame snapshots, phases, kinetic chain ----------
+const SNAP_LIMIT = 30;
 async function seekTo(v, t) {
-  if (Math.abs(v.currentTime - t) < 0.002) return true;
+  if (Math.abs(v.currentTime - t) < 0.001 && v.readyState >= 2 && !v.seeking) return true;
   v.currentTime = t;
   return once(v, 'seeked', 4000);
 }
 async function rawFrameAt(t) {
   const key = t.toFixed(3);
   if (snapCache.has(key)) return snapCache.get(key);
-  await seekTo(video, t);
-  const scale = Math.min(1, 420 / Math.max(video.videoWidth, video.videoHeight));
+  if (!(await seekTo(video, t))) return null;
+  if (video.seeking || video.readyState < 2) { await once(video, 'canplay', 2000); if (video.readyState < 2) return null; }
+  const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
   const c = document.createElement('canvas');
   c.width = Math.round(video.videoWidth * scale); c.height = Math.round(video.videoHeight * scale);
   c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
   snapCache.set(key, c);
   return c;
 }
-function annotate(raw, t, angles) {
-  const c = document.createElement('canvas'); c.width = raw.width; c.height = raw.height;
-  const g = c.getContext('2d'); g.drawImage(raw, 0, 0);
+// Box around the player over a stroke (normalized image coords), so snapshots zoom in on them.
+function playerBox(times, aspect) {
+  let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+  for (const t of times) {
+    const f = frameAt(frames, t); if (!f || !f.lm) continue;
+    for (const p of f.lm) { if ((p.visibility ?? 1) < 0.3) continue; x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+  }
+  if (x1 <= x0 || y1 <= y0) return { x0: 0, y0: 0, x1: 1, y1: 1 };
+  let w = x1 - x0, h = y1 - y0;
+  x0 -= w * 0.18; x1 += w * 0.18; y0 -= h * 0.12; y1 += h * 0.1;
+  // keep a portrait-ish 3:4 shape in pixel space (aspect = video w/h)
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  let pw = (x1 - x0) * aspect, ph = y1 - y0;
+  if (pw / ph < 0.75) pw = ph * 0.75; else ph = pw / 0.75;
+  w = Math.min(1, pw / aspect); h = Math.min(1, ph);
+  const nx0 = Math.max(0, Math.min(1 - w, cx - w / 2)), ny0 = Math.max(0, Math.min(1 - h, cy - h / 2));
+  return { x0: nx0, y0: ny0, x1: nx0 + w, y1: ny0 + h };
+}
+function annotate(raw, t, angles, box) {
+  box = box || { x0: 0, y0: 0, x1: 1, y1: 1 };
+  const sx = box.x0 * raw.width, sy = box.y0 * raw.height, sw = (box.x1 - box.x0) * raw.width, sh = (box.y1 - box.y0) * raw.height;
+  const k = Math.min(2, 480 / Math.max(sw, sh));
+  const c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+  g.drawImage(raw, sx, sy, sw, sh, 0, 0, c.width, c.height);
   const f = frameAt(frames, t);
   if (f && f.lm) {
-    drawSkeleton(g, f.lm, c.width, c.height, state.hand);
+    const lm = f.lm.map((p) => ({ ...p, x: (p.x - box.x0) / (box.x1 - box.x0), y: (p.y - box.y0) / (box.y1 - box.y0) }));
+    drawSkeleton(g, lm, c.width, c.height, state.hand);
     const tag = (idx, text, color) => {
-      const p = f.lm[idx]; if (!p || text == null) return;
-      g.font = `700 ${Math.max(11, c.width / 26)}px system-ui`;
-      const x = Math.min(c.width - 50, p.x * c.width + 8), y = Math.max(14, p.y * c.height - 6);
-      const w = g.measureText(text).width + 8;
-      g.fillStyle = 'rgba(0,0,0,.65)'; g.fillRect(x - 4, y - 13, w, 18);
+      const p = lm[idx]; if (!p || text == null || (p.visibility ?? 1) < 0.3) return;
+      g.font = '700 ' + Math.max(12, c.width / 22) + 'px system-ui';
+      const w = g.measureText(text).width + 10;
+      const x = Math.max(2, Math.min(c.width - w - 2, p.x * c.width + 10)), y = Math.max(16, Math.min(c.height - 6, p.y * c.height - 8));
+      g.fillStyle = 'rgba(0,0,0,.7)'; g.fillRect(x - 5, y - 15, w, 21);
       g.fillStyle = color; g.fillText(text, x, y);
     };
     const playEl = state.hand === 'left' ? 13 : 14, playKnee = state.hand === 'left' ? 25 : 26;
@@ -466,31 +555,34 @@ function annotate(raw, t, angles) {
       if (Number.isFinite(angles.knee)) tag(playKnee, Math.round(angles.knee) + '°', '#7db7ff');
     }
   }
-  return c.toDataURL('image/jpeg', 0.82);
+  return c.toDataURL('image/jpeg', 0.85);
 }
 async function captureSnapshots(r) {
   if (!video.videoWidth) return; // no clip loaded (e.g. injected frames)
-  const items = r.items.slice(0, 16);
-  const wasT = video.currentTime;
-  busy = true; setButtons();
-  try {
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      setStatus(`Preparing key frames for ${state.mode === 'serve' ? 'serve' : 'stroke'} ${i + 1} of ${items.length}…`, i / items.length);
-      it._snaps = {};
-      for (const k of ['backswing', 'contact', 'finish']) {
-        const t = it.keyframes?.[k];
-        if (!Number.isFinite(t)) continue;
-        it._snaps[k] = annotate(await rawFrameAt(t), t, it.angles?.[k]);
+  const items = r.items.slice(0, SNAP_LIMIT);
+  await locked(async () => {
+    const wasT = video.currentTime;
+    video.pause(); video.controls = false;
+    try {
+      for (let i = 0; i < items.length; i++) {
+        if (cancelReq || result !== r) return;
+        const it = items[i];
+        setStatus('Preparing key frames for ' + (state.mode === 'serve' ? 'serve' : 'stroke') + ' ' + (i + 1) + ' of ' + items.length + '…', i / items.length);
+        const snaps = {};
+        const kts = ['backswing', 'contact', 'finish'].map((k) => it.keyframes?.[k]).filter(Number.isFinite);
+        const box = playerBox(kts, video.videoWidth / video.videoHeight);
+        for (const k of ['backswing', 'contact', 'finish']) {
+          const t = it.keyframes?.[k];
+          if (!Number.isFinite(t)) continue;
+          const raw = await rawFrameAt(t);
+          snaps[k] = raw ? annotate(raw, t, it.angles?.[k], box) : null;
+        }
+        it._snaps = snaps;
+        renderStrokes(r);
       }
-      if (result !== r) return; // re-analysed meanwhile
-      renderStrokes(r);
-    }
-  } finally {
-    busy = false; setButtons();
-    await seekTo(video, wasT);
-  }
-  setStatus('Done. Press play to review, open the Strokes tab for key frames, or click the timeline.');
+    } finally { await seekTo(video, wasT); video.controls = true; }
+  });
+  if (result === r) setStatus('Done. Press play to review, open the Strokes tab for key frames, or click the timeline.');
 }
 function phaseBar(p) {
   if (!p) return '';
@@ -519,15 +611,15 @@ function chainView(ch, contact) {
 function renderStrokes(r) {
   const items = r.ok ? r.items || [] : [];
   $('tabStrokes').hidden = !items.length;
-  if (!items.length) { $('strokeList').innerHTML = ''; return; }
+  if (!items.length) { $('strokeList').innerHTML = ''; if (!$('tab-strokes').hidden) showTab('overview'); return; }
   const ids = Object.keys(r.defs || {}).filter((id) => items.some((it) => it.values && id in it.values));
   const kind = state.mode === 'serve' ? 'Serve' : 'Stroke';
   $('strokeList').innerHTML = items.map((it, k) => {
     const snaps = ['backswing', 'contact', 'finish'].map((key) => {
-      const label = { backswing: state.mode === 'serve' ? 'Toss' : 'Backswing', contact: 'Contact', finish: 'Finish' }[key];
+      const label = { backswing: state.mode === 'serve' ? 'Racket back' : 'Backswing', contact: 'Contact', finish: 'Finish' }[key];
       const a = it.angles?.[key];
       const info = a ? [Number.isFinite(a.elbow) ? `elbow ${Math.round(a.elbow)}°` : '', Number.isFinite(a.knee) ? `knee ${Math.round(a.knee)}°` : ''].filter(Boolean).join(' · ') : '';
-      return `<figure class="snap">${it._snaps?.[key] ? `<img src="${it._snaps[key]}" alt="${label} of ${kind.toLowerCase()} ${it.num}">` : `<div class="ph">${Number.isFinite(it.keyframes?.[key]) ? 'loading…' : 'not found'}</div>`}<figcaption>${label}<span>${esc(info)}</span></figcaption></figure>`;
+      return `<figure class="snap">${it._snaps?.[key] ? `<img src="${it._snaps[key]}" alt="${label} of ${kind.toLowerCase()} ${it.num}">` : `<div class="ph">${!Number.isFinite(it.keyframes?.[key]) ? 'not found' : k >= SNAP_LIMIT ? 'first ' + SNAP_LIMIT + ' only' : it._snaps ? 'unavailable' : video.videoWidth ? 'loading…' : 'no video'}</div>`}<figcaption>${label}<span>${esc(info)}</span></figcaption></figure>`;
     }).join('');
     const vals = ids.map((id) => {
       const d = r.defs[id], v = it.values[id], st = it.statuses?.[id] || 'na';
@@ -569,7 +661,7 @@ function renderCompareControls() {
 }
 $('useSaved').addEventListener('click', () => {
   const saved = store.get('formcoach.ref.v1', null); if (!saved) return;
-  ref = { name: saved.label, result: { ok: true, items: saved.items } };
+  ref = { name: saved.label, mode: saved.mode || 'forehand', result: { ok: true, items: saved.items } };
   $('refStatus').textContent = 'Reference: ' + saved.label;
   renderComparison();
 });
@@ -577,19 +669,23 @@ $('refFile').addEventListener('change', async (e) => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f || busy) return;
   const rv = $('refVideo');
-  rv.hidden = false; rv.style.maxWidth = '320px'; rv.style.width = '100%'; rv.style.marginTop = '12px'; rv.style.borderRadius = '10px';
-  $('refStatus').textContent = 'Loading reference clip…';
-  if (!(await openInVideo(rv, f))) { rv.hidden = true; $('refStatus').textContent = 'This reference clip can’t be played in this browser. Try an MP4 (H.264).'; return; }
-  busy = true; cancelReq = false; setButtons();
-  let rf = [];
-  try { rf = await trackVideo(rv, { draw: false, label: 'Tracking the reference player' }); }
-  finally { busy = false; setButtons(); }
-  const rr = A.analyze(rf, { mode: state.mode, hand: $('refHand').value, style: state.style, aspect: rv.videoWidth / rv.videoHeight || 16 / 9 });
-  rv.hidden = true;
-  if (!rr.ok || !rr.items?.length) { $('refStatus').textContent = 'No usable strokes found in the reference clip' + (rr.reason ? ': ' + rr.reason : '.'); setStatus('Reference not usable.'); return; }
-  ref = { name: f.name, result: rr };
-  $('refStatus').textContent = `Reference: ${f.name} · ${rr.items.length} ${state.mode === 'serve' ? 'serves' : 'strokes'} found`;
-  setStatus('Reference tracked. See the comparison below.');
+  const mode = state.mode, hand = $('refHand').value, style = state.style;
+  await locked(async () => {
+    rv.hidden = false; Object.assign(rv.style, { maxWidth: '320px', width: '100%', marginTop: '12px', borderRadius: '10px' });
+    $('refStatus').textContent = 'Loading reference clip…';
+    try {
+      if (!(await openInVideo(rv, f))) { $('refStatus').textContent = 'This reference clip can’t be played in this browser. Try an MP4 (H.264).'; return; }
+      let rf = [];
+      try { rf = await trackVideo(rv, { draw: false, label: 'Tracking the reference player' }); }
+      catch (err) { $('refStatus').textContent = 'Tracking the reference failed: ' + err.message; return; }
+      if (cancelReq) { $('refStatus').textContent = 'Cancelled.'; return; }
+      const rr = A.analyze(rf, { mode, hand, style, aspect: rv.videoWidth / rv.videoHeight || 16 / 9 });
+      if (!rr.ok || !rr.items?.length) { $('refStatus').textContent = 'No usable strokes found in the reference clip' + (rr.reason ? ': ' + rr.reason : '.'); return; }
+      ref = { name: f.name, mode, result: rr };
+      $('refStatus').textContent = 'Reference: ' + f.name + ' · ' + rr.items.length + ' ' + (mode === 'serve' ? 'serves' : 'strokes') + ' found';
+      setStatus('Reference tracked. See the comparison below.');
+    } finally { rv.hidden = true; releaseVideo(rv); }
+  });
   renderComparison();
 });
 function curveChart(c, t) {
@@ -606,7 +702,9 @@ function curveChart(c, t) {
     </svg><div class="axis"><span>backswing</span><span>contact</span><span>follow-through</span></div>`;
 }
 function renderComparison() {
-  if (!ref || !result?.ok) return;
+  if (!ref) return;
+  if (!result?.ok) { $('compareOut').innerHTML = ''; return; }
+  if (ref.mode && ref.mode !== state.mode) { $('compareOut').innerHTML = '<div class="panel" style="margin-top:14px"><p class="hint">The reference is a ' + esc(ref.mode) + ' clip. Switch to ' + esc(ref.mode) + ' or load a ' + esc(state.mode) + ' reference.</p></div>'; return; }
   if (typeof A.compareStrokes !== 'function') { $('compareOut').innerHTML = '<p class="err">Comparison isn’t available in this version.</p>'; return; }
   const cmp = A.compareStrokes(result.items || [], ref.result.items || [], { mode: state.mode });
   if (!cmp || !cmp.curves?.length) { $('compareOut').innerHTML = '<div class="panel"><p class="hint">Not enough matching stroke data to compare. Make sure both clips show the same stroke type.</p></div>'; return; }
@@ -643,10 +741,11 @@ function renderHistory() {
   if (!h.length) { $('historyOut').innerHTML = `<p class="hint">No saved ${state.mode} sessions yet.</p>`; return; }
   const keyIds = { forehand: ['elbow', 'shoulderTurn', 'sequencing', 'recovery'], stance: ['width', 'knee', 'lean'], serve: ['toss', 'timing', 'still'] }[state.mode];
   const head = keyIds.map((id) => esc(h.find((x) => x.metrics[id])?.metrics[id].l || id));
-  const cell = (m, id) => { if (!m) return '–'; const v = id === 'sequencing' && m.v != null ? SEQ_LABEL[Math.round(m.v)] : (m.v == null ? '–' : fmt(m.v, m.d ?? 0) + (m.u === '°' ? '°' : '')); return `<span class="dot ${m.s}"></span>${esc(v)}`; };
+  const okS = (s) => (['good', 'warn', 'bad', 'na'].includes(s) ? s : 'na');
+  const cell = (m, id) => { if (!m) return '–'; const v = id === 'sequencing' && m.v != null ? SEQ_LABEL[Math.round(m.v)] : (m.v == null ? '–' : fmt(m.v, m.d ?? 0) + (m.u === '°' ? '°' : '')); return `<span class="dot ${okS(m.s)}"></span>${esc(v)}`; };
   $('historyOut').innerHTML = `${sparkline(h)}
     <div class="scroll" style="overflow-x:auto"><table class="hist"><thead><tr><th>Date</th><th>Score</th><th>${state.mode === 'serve' ? 'Serves' : 'Strokes'}</th>${head.map((x) => `<th>${x}</th>`).join('')}</tr></thead>
-    <tbody>${h.slice().reverse().map((x) => `<tr><td>${new Date(x.date).toLocaleDateString()} ${new Date(x.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td><td><b>${x.score ?? '–'}</b></td><td>${x.count}</td>${keyIds.map((id) => `<td>${cell(x.metrics[id], id)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    <tbody>${h.slice().reverse().map((x) => `<tr><td>${new Date(x.date).toLocaleDateString()} ${new Date(x.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td><td><b>${Number.isFinite(+x.score) && x.score !== null ? Math.round(+x.score) : '–'}</b></td><td>${Math.round(+x.count) || 0}</td>${keyIds.map((id) => `<td>${cell(x.metrics[id], id)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 $('clearHistory').addEventListener('click', () => { store.set(HKEY, []); renderHistory(); });
 
@@ -699,6 +798,24 @@ tl.addEventListener('click', (e) => {
 // test hook for automated QA: inject pre-tracked frames
 window.__tt = {
   async load(fr, opts = {}) { frames = fr; Object.assign(state, opts); await runAnalysis(); },
-  setRef(fr, hand = 'right', name = 'reference') { const rr = A.analyze(fr, { mode: state.mode, hand, style: state.style }); ref = { name, result: rr }; renderComparison(); return rr.ok; },
+  setRef(fr, hand = 'right', name = 'reference') { const rr = A.analyze(fr, { mode: state.mode, hand, style: state.style }); ref = { name, mode: state.mode, result: rr }; renderComparison(); return rr.ok; },
   showTab, state, get result() { return result; },
+  // dev: track a list of clips (served by node server.js --dev) and save their frames to testdata/frames/
+  async batch(names, opts = {}) {
+    const log = (window.__batchLog = []);
+    for (const n of names) {
+      try {
+        const b = await (await fetch('testdata/clips/' + n)).blob();
+        if (!(await openInVideo(video, b))) { log.push(n + ': unplayable'); continue; }
+        showVideo(true);
+        let fr = [];
+        await locked(async () => { fr = await trackVideo(video, { draw: true, label: 'Batch ' + n }); });
+        const body = JSON.stringify({ clip: n, aspect: video.videoWidth / video.videoHeight, width: video.videoWidth, height: video.videoHeight, duration: video.duration, frames: fr });
+        const r = await fetch('/api/dev/frames?name=' + encodeURIComponent(n.replace(/\.[^.]+$/, '')), { method: 'POST', body });
+        log.push(n + ': ' + fr.length + ' frames, ' + fr.filter((f) => f.lm).length + ' poses, save ' + r.status);
+      } catch (e) { log.push(n + ': ERROR ' + e.message); }
+    }
+    log.push('DONE');
+    return log;
+  },
 };

@@ -207,7 +207,7 @@
     const quality = { detected: detected.length / frames.length, visibility: vs / vc, fps, duration: dur, warnings: [] };
     if (quality.detected < 0.8) quality.warnings.push('Your body was only found in ' + Math.round(quality.detected * 100) + '% of frames. Keep your whole body in frame.');
     if (quality.visibility < 0.65) quality.warnings.push('Some joints were hard to see (often legs or the far arm). Film from further back with brighter light.');
-    if (fps < 20) quality.warnings.push('Only ' + Math.round(fps) + ' frames per second were analysed. Fast swings get blurred into fewer points. Choose a slower analysis speed.');
+    if (fps < 20) quality.warnings.push('Only ' + Math.round(fps) + ' frames per second were analysed. Fast swings get blurred into fewer points. Film at 60 fps and analyse every frame (Advanced).');
     return { ok: true, t, W, P, n, fps, S, T, T2, quality, visibility, view };
   }
 

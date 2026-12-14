@@ -10,6 +10,7 @@ let ffmpeg;
 try { ffmpeg = require('ffmpeg-static'); } catch { /* health reports missing dependency */ }
 const available = () => Boolean(ffmpeg && fs.existsSync(ffmpeg));
 const host = '127.0.0.1';
+const devMode = process.argv.includes('--dev');
 const root = fs.realpathSync(__dirname);
 const limit = 4 * 1024 ** 3;
 const types = {
@@ -121,6 +122,18 @@ async function handle(req, res) {
       return res.writeHead(403).end();
     }
     return convert(req, res);
+  }
+  // Dev only (opt-in with --dev): save tracked pose frames for offline calibration into testdata/frames/
+  if (devMode && req.method === 'POST' && name === '/api/dev/frames') {
+    if (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host) return res.writeHead(403).end();
+    const clip = new URL(req.url, 'http://x').searchParams.get('name') || '';
+    if (!/^[\w.-]{1,120}$/.test(clip)) return json(res, 400, { error: 'bad name' });
+    const chunks = []; let size = 0;
+    for await (const c of req) { size += c.length; if (size > 200e6) return json(res, 413, { error: 'too big' }); chunks.push(c); }
+    const outDir = path.join(root, 'testdata', 'frames');
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, clip + '.json'), Buffer.concat(chunks));
+    return json(res, 200, { ok: true, bytes: size });
   }
   if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end();
   return serve(req, res, name);
