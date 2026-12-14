@@ -3,7 +3,11 @@
 A local browser app. Film yourself (upload a clip or use the webcam) and it tracks your body with MediaPipe Pose, measures your technique, then scores it with rule-based coaching tips and drills. Nothing is uploaded. The pose model downloads once from Google's CDN.
 
 ## Run
-Open `index.html` in Chrome or Edge, or serve the folder (`npx serve .`) for webcam use on stricter setups.
+Double-click **`Start Form Coach.cmd`**. The first time, it installs its helper (ffmpeg, about 80 MB). After that it opens the app in your browser. Keep the black window open while you use the app.
+
+iPhone videos (HEVC/.MOV) that the browser can't play are converted automatically to H.264 MP4 by the local helper. The conversion runs on your PC, and the video isn't sent anywhere else. See `CONVERSION.md`.
+
+Opening `index.html` directly still works for clips the browser can play, but automatic conversion needs the helper.
 
 ## Modes
 | Mode | Measures |
