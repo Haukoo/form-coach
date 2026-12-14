@@ -177,7 +177,7 @@
   function pack(id, def, value, extra) {
     const status = grade(value, def.good, def.warn);
     const tip = status === 'good' || status === 'na' ? null : (def.tip ? def.tip(value) : null);
-    return Object.assign({ id, label: def.label, value, unit: def.unit, digits: def.digits, target: def.target, status, tip, note: def.note || '' }, extra || {});
+    return Object.assign({ id, label: def.label, value, unit: def.unit, digits: def.digits, target: def.target, status, tip, note: def.note || '', info: !!def.info }, extra || {});
   }
 
   function aggregate(defs, items, mode) {
@@ -191,7 +191,7 @@
   }
 
   function finish(mode, metrics, items, extra) {
-    const graded = metrics.filter((m) => m.status !== 'na');
+    const graded = metrics.filter((m) => m.status !== 'na' && !m.info);
     const score = graded.length ? Math.round((100 * graded.reduce((a, m) => a + (m.status === 'good' ? 1 : m.status === 'warn' ? 0.5 : 0), 0)) / graded.length) : null;
     const rank = { bad: 0, warn: 1 };
     const focus = metrics.filter((m) => m.tip).sort((a, b) => rank[a.status] - rank[b.status] || (a.priority || 9) - (b.priority || 9)).slice(0, 3).map((m) => Object.assign({ metric: m.label, status: m.status }, m.tip));
@@ -214,7 +214,7 @@
         ? { label: 'Follow-through height', unit: '× torso', digits: 2, target: '≥ 0.15 above shoulder', good: [0.15, 9], warn: [-0.05, 0.15], priority: 3, tip: () => TIPS.shortFinish }
         : { label: 'Follow-through height', unit: '× torso', digits: 2, target: '≥ −0.1 vs shoulder', good: [-0.1, 9], warn: [-0.3, -0.1], priority: 3, tip: () => TIPS.shortFinish },
       across: { label: 'Finish across body', unit: '× shoulder', digits: 2, target: '≤ 0.4', good: [-9, 0.4], warn: [0.4, 0.75], priority: 4, tip: () => TIPS.noCross, note: 'How far the wrist travels toward your free side (0 = middle of your chest)' },
-      speed: { label: 'Peak wrist speed', unit: 'm/s', digits: 1, target: 'information only', good: [-Infinity, Infinity], priority: 9, note: 'Relative to your hips. Higher usually means more racket speed.' },
+      speed: { label: 'Peak wrist speed', unit: 'm/s', digits: 1, target: 'information only', info: true, good: [-Infinity, Infinity], priority: 9, note: 'Relative to your hips. Higher usually means more racket speed.' },
     };
   }
 
@@ -321,7 +321,7 @@
 
   // ---------- serve ----------
   const SERVE_DEFS = {
-    toss: { label: 'Toss height (estimated)', unit: 'cm', digits: 0, target: '≥ 16 cm (legal minimum)', good: [20, 400], warn: [16, 20], priority: 1, tip: () => TIPS.lowToss, note: 'Worked out from how fast your hand moves up at release. Treat it as a rough guide.' },
+    toss: { label: 'Toss height (estimated)', unit: 'cm', digits: 0, target: '≥ 16 cm (legal minimum)', good: [18, 400], warn: [13, 18], priority: 1, tip: () => TIPS.lowToss, note: 'Worked out from how fast your hand moves up at release. Treat it as a rough guide: it tends to read about 1–2 cm low, so the warning band starts at 13 cm.' },
     still: { label: 'Hand still before toss', unit: 's', digits: 1, target: '≥ 0.3 s', good: [0.3, 99], warn: [0.15, 0.3], priority: 2, tip: () => TIPS.notStill },
     vertical: { label: 'Toss verticality', unit: '%', digits: 0, target: '≥ 85%', good: [85, 100], warn: [70, 85], priority: 3, tip: () => TIPS.angledToss },
     timing: { label: 'Contact after toss peak', unit: 's', digits: 2, target: '≥ 0 s (ball falling)', good: [0, 9], warn: [-0.06, 0], priority: 1, tip: () => TIPS.hitRising, note: 'Negative means contact came before the estimated top of the toss' },

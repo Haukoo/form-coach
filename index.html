@@ -475,7 +475,7 @@ function renderResults(r) {
 
   $('metrics').innerHTML = (r.metrics || []).map((m) => `
     <div class="metric">
-      <div class="top"><span class="lbl">${esc(m.label)}</span><span class="pill ${m.status}">${m.status === 'na' ? 'n/a' : m.status === 'good' && m.target === 'information only' ? 'info' : m.status}</span></div>
+      <div class="top"><span class="lbl">${esc(m.label)}</span><span class="pill ${m.status}">${m.status === 'na' ? 'n/a' : m.info ? 'info' : m.status}</span></div>
       <div class="val">${fmt(m.value, m.digits)}<small>${esc(m.unit)}</small></div>
       <div class="tgt">Target: ${esc(m.target)}</div>
       ${m.note ? `<div class="note">${esc(m.note)}</div>` : ''}
