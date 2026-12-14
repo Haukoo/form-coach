@@ -138,7 +138,7 @@
         </div>
       </div>
       <div class="row" style="margin-top:16px">
-        <label class="btn primary">⬆ Upload video<input id="file" type="file" accept="video/*" hidden></label>
+        <label class="btn primary">⬆ Upload video<input id="file" type="file" accept="video/*,.mov,.mp4,.m4v,.webm,.mkv,.avi" hidden></label>
         <button class="btn" id="camBtn">📷 Use webcam</button>
         <button class="btn rec hide" id="recBtn">● Record (3 s countdown)</button>
         <button class="btn hide" id="stopBtn">■ Stop &amp; analyse</button>
@@ -218,6 +218,8 @@ const CHECKS = {
   stance: ['Stance width relative to your shoulders', 'Knee bend and forward lean', 'Hips centred between your feet', 'On the balls of your feet', 'Staying low while you move'],
   serve: ['Toss height (16 cm legal minimum, estimated)', 'Palm still before the toss', 'Toss straight up', 'Hitting the ball as it falls', 'Free arm out of the way at contact', 'Getting low'],
 };
+
+window.addEventListener('unhandledrejection', (e) => { console.error(e.reason); setStatus('Something went wrong: ' + ((e.reason && e.reason.message) || e.reason) + '. Try reloading the page.'); busy = false; setButtons(); });
 
 // ---------- settings ----------
 function seg(id, key, onChange) {
@@ -325,7 +327,21 @@ async function loadBlob(blob, isRecording) {
   if (video.src) URL.revokeObjectURL(video.src);
   video.src = URL.createObjectURL(blob);
   showVideo();
-  await new Promise((r) => video.addEventListener('loadedmetadata', r, { once: true }));
+  setStatus('Loading video…');
+  const loaded = await new Promise((resolve) => {
+    const done = (ok) => { clearTimeout(timer); video.removeEventListener('loadeddata', onOk); video.removeEventListener('error', onErr); resolve(ok); };
+    const onOk = () => done(video.videoWidth > 0);
+    const onErr = () => done(false);
+    const timer = setTimeout(() => done(video.readyState >= 2 && video.videoWidth > 0), 15000);
+    video.addEventListener('loadeddata', onOk); video.addEventListener('error', onErr);
+    video.load();
+  });
+  if (!loaded) {
+    const name = blob.name ? '"' + blob.name + '"' : 'This video';
+    setStatus(name + ' can’t be played by this browser. It’s probably HEVC/H.265, which iPhones and many Android phones use, or a .MOV/.MKV file. Fix: convert it to MP4 (H.264), e.g. with HandBrake or an online converter; or on iPhone set Settings → Camera → Formats → "Most Compatible"; or open this page in Microsoft Edge with the free HEVC extension installed.');
+    video.classList.add('hide'); $('drop').classList.remove('hide'); $('reBtn').classList.add('hide');
+    return;
+  }
   if (!Number.isFinite(video.duration)) { // MediaRecorder webm has no duration until we seek to the end
     video.currentTime = 1e9;
     await new Promise((r) => video.addEventListener('durationchange', r, { once: true }));
@@ -340,7 +356,7 @@ $('file').addEventListener('change', (e) => { const f = e.target.files[0]; if (f
 const stage = $('stage');
 stage.addEventListener('dragover', (e) => { e.preventDefault(); stage.classList.add('dragging'); });
 stage.addEventListener('dragleave', () => stage.classList.remove('dragging'));
-stage.addEventListener('drop', (e) => { e.preventDefault(); stage.classList.remove('dragging'); const f = e.dataTransfer.files[0]; if (f && f.type.startsWith('video')) loadBlob(f); });
+stage.addEventListener('drop', (e) => { e.preventDefault(); stage.classList.remove('dragging'); const f = e.dataTransfer.files[0]; if (f) loadBlob(f); });
 $('reBtn').addEventListener('click', () => { if (!busy && video.src) track(); });
 $('model').addEventListener('change', () => { if (frames.length) setStatus('Model changed. Click "Re-track video" to run it with the new model.'); });
 
